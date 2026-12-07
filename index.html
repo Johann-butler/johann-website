@@ -547,6 +547,13 @@ async function submit(){
   const v=command.value.trim();
   if(!v){say("Was möchtest du wissen? 😄");return}
   if(v.length>1000){say("Maximal 1000 Zeichen auf einmal. Mehr passt gerade nicht in meinen Kopf.");return}
+  // JOHANN_CALENDAR_CHAT_V1: private replies never enter cloud-AI chat history.
+  if(/(?:\btermin\w*\b|\bkalender\b|physio|kundentermin|abhol|geige|was steht.{0,35}an\b|was habe ich (?:heute|morgen) vor|was.{0,15}(?:heute|morgen).{0,15}ansteht)/i.test(v)){
+    command.value='';command.blur();sending=true;send.disabled=true;
+    try{const result=window.JohannCalendar?await window.JohannCalendar.ask(v):{reply:'Die Kalenderfunktion ist noch nicht geladen. Bitte Johann aktualisieren. Es wird keine KI-Ersatzantwort erzeugt.',private:true};showAssistantReply(v,result);}
+    catch(e){showAssistantReply(v,{reply:'Kalenderabfrage nicht bestätigt. Bitte später erneut versuchen.',private:true});}
+    finally{sending=false;send.disabled=false;}return;
+  }
   const localAction=johannLocalAction(v);if(localAction){command.value='';showAssistantReply(v,localAction);return}
   const cookingIntent=johannCookingIntent(v);if(cookingIntent){await johannCookingRequest(v,cookingIntent);return}
   const wi=weatherChatIntent(v)||weatherFollowupIntent(v);
@@ -800,9 +807,9 @@ function johannRevealReply(target,cursor,fullText,block){
 }
 function showAssistantReply(question,result){
  const reply=String(result.reply||'Da fehlen mir gerade die Worte. Das ist selbst für mich neu.');
- chatHistory.push({role:'user',content:question},{role:'assistant',content:reply});
+ if(!result.private)chatHistory.push({role:'user',content:question},{role:'assistant',content:reply});
  if(chatHistory.length>12)chatHistory.splice(0,chatHistory.length-12);
- const block=document.createElement('div');block.className='chat-line';
+ const block=document.createElement('div');block.className='chat-line';if(result.private)block.dataset.johannPrivate='1';
  const u=document.createElement('div');const label=document.createElement('strong');label.textContent='Du: ';u.append(label,document.createTextNode(question));
  const a=document.createElement('div');const al=document.createElement('strong');al.textContent='Johann: ';
  const answerText=document.createElement('span');answerText.className='johann-progressive-text';
@@ -818,7 +825,7 @@ function showAssistantReply(question,result){
    const more=document.createElement('button');more.className='primary';more.textContent='📊 Analyse ansehen';more.onclick=()=>{openDashboard('football');footballTab('matchday');mdRender();};actions.append(more);
    const mail=document.createElement('button');mail.className='secondary';mail.textContent='✉️ Per Mail';mail.onclick=async()=>{const key=prompt('Für den Versand an die hinterlegte E-Mail-Adresse bitte deinen Admin-Schlüssel eingeben:');if(!key)return;mail.disabled=true;mail.textContent='Wird verschickt …';try{const x=await mdClient('matchday_mail_detail',{adminKey:key,matchId:m.matchId});mail.textContent='✓ Mail verschickt';alert(x.message)}catch(e){mail.disabled=false;mail.textContent='✉️ Per Mail';alert(e.message)}};actions.append(mail);card.append(actions);a.append(card);
  }
- if(!result.learned && !result.matchday && !result.uiAction){const correct=document.createElement('button');correct.type='button';correct.className='secondary';correct.style.cssText='margin-top:9px;font-size:12px;padding:7px 10px';correct.textContent='✏️ Johann korrigieren';correct.onclick=()=>{window.johannCorrectionQuestion=question;document.getElementById('learnQuestion').textContent=question;document.getElementById('learnAnswer').value='';document.getElementById('learnStatus').textContent='';openDashboard('learning')};block.append(correct)}
+ if(!result.private && !result.learned && !result.matchday && !result.uiAction){const correct=document.createElement('button');correct.type='button';correct.className='secondary';correct.style.cssText='margin-top:9px;font-size:12px;padding:7px 10px';correct.textContent='✏️ Johann korrigieren';correct.onclick=()=>{window.johannCorrectionQuestion=question;document.getElementById('learnQuestion').textContent=question;document.getElementById('learnAnswer').value='';document.getElementById('learnStatus').textContent='';openDashboard('learning')};block.append(correct)}
  if(result.learned){const note=document.createElement('div');note.className='mini';note.textContent='🧠 Aus Johanns geprüftem Wissen · ohne KI-Anfrage';block.append(note)}
  if(Array.isArray(result.sources)&&result.sources.length){const sources=document.createElement('div');sources.className='mini';sources.textContent='Quellen: ';result.sources.slice(0,5).forEach((item,i)=>{try{const url=new URL(item.url);if(!['https:','http:'].includes(url.protocol))return;const link=document.createElement('a');link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';link.textContent=item.title||url.hostname;sources.append(i?' · ':'',link)}catch{}});block.append(sources)}
  clearTimeout(speechTimer);speech.classList.remove('show');
@@ -827,7 +834,7 @@ function showAssistantReply(question,result){
  // ohne Klicks oder künstlich langsames Buchstabengetippe. Bei reduzierter Bewegung sofort.
  johannRevealReply(answerText,cursor,reply,block);
  if(result.uiAction){if(result.uiAction==='matchday'){openDashboard('football');footballTab('matchday');mdRender()}else if(['sudoku','weather','kids','reminders','kitchen'].includes(result.uiAction)){openDashboard(result.uiAction)}}
- if(window.johannVoiceAwaiting){window.johannVoiceAwaiting=false;window.johannSpeakReply?.(reply);}
+ if(window.johannVoiceAwaiting){window.johannVoiceAwaiting=false;if(!result.private)window.johannSpeakReply?.(reply);}
 }
 
 // V19 – Freiwillige Korrekturen und geschuetzte Freigabe.
@@ -1418,6 +1425,11 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
  ['pointerup','pointercancel','pointerleave'].forEach(ev=>orb.addEventListener(ev,clearLong,true));
  window.johannStudioIsOwner=()=>user?.role==='owner';
  window.johannOpenLogin=open;
+ window.johannCalendarCall=async payload=>{
+  if(!token||user?.role!=='owner')throw Error('Bitte mit deinem Johann-Owner-Konto anmelden.');
+  const response=await nativeFetch('https://johann-push.bjornkorczak.workers.dev/',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000),cache:'no-store'});
+  const result=await response.json();if(!response.ok||result.error)throw Error(result.error||'Kalender-Verbindung fehlgeschlagen.');return result;
+ };
  window.johannMailCall=async payload=>{
   if(!token||user?.role!=='owner')throw Error('Bitte mit deinem Johann-Owner-Konto anmelden.');
   const response=await nativeFetch('https://johann-mail.bjornkorczak.workers.dev/',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify(payload)});
@@ -1433,5 +1445,6 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 <script src="./heimdall-notices-v2.js" defer></script>
 <script src="./johann-heimdall-dashboard-v26.js" defer></script>
 <script src="./johann-wohnung.js"></script>
+<script src="./johann-kalender-chat-v1.js"></script>
 </body>
 </html>
